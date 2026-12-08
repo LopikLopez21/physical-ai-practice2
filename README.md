@@ -1,41 +1,109 @@
-#  2.   PandaPickCube
+# Практика 2. Параметры обучения PandaPickCube
 
-  ,   ( ).
-:  , , -23-13.
+Ассоциированная программа «Физический ИИ» (Яндекс Практикум).
+Студент: Алибеков Асылхан, СТАНКИН, группа ИДБ-23-13.
 
- PPO (rsl_rl + MuJoCo Playground)   Google Colab  GPU Tesla T4:   NVIDIA ,        Colab.
-    `train.ipynb`  Practice_1   .    ,     :
-- `train_colab.py` -    `train.ipynb`,  `NUM_ENVS`, `MAX_ITERS`, `EXP_NAME`   ,       `registry.load(...)` (`ENV_OVR`)   `build_runner_cfg(...)` (`CFG_OVR`);
-- `run_p2.sh` -      .
+Отчёт в Word: [Otchet_Praktika2_Alibekov.docx](Otchet_Praktika2_Alibekov.docx). Ниже то же самое кратко плюс результаты запусков.
 
-SR    : `python3 inference.py --checkpoint logs/<exp_name>/model_<>.pt --episodes 10 --record video_<exp_name>.mp4` (  VNC,    Colab  ).
+## Как запускал
 
-##  baseline
-- num_envs = 4096, max_iters = 1001, seed = 1
-- reward_config.scales: box_target = 8.0, gripper_box = 4.0, no_floor_collision = 0.25, robot_target_qpos = 0.3
-- learning_rate = 0.001 (  PPO)
+Своей видеокарты NVIDIA у меня нет, поэтому обучение PPO (rsl_rl + MuJoCo Playground) запускал в Google Colab на GPU Tesla T4. Код взят из `train.ipynb` репозитория Practice_1 без изменений логики, только вынесен в скрипт, чтобы гонять несколько экспериментов подряд:
 
-##  (   )
-:         baseline.
+- `train_colab.py` это ячейка обучения из `train.ipynb`, где `NUM_ENVS`, `MAX_ITERS`, `EXP_NAME` берутся из переменных окружения, а переопределения конфига подставляются до `registry.load(...)` (`ENV_OVR`) и после `build_runner_cfg(...)` (`CFG_OVR`);
+- `run_p2.sh` запускает эксперименты по очереди, после каждого обучения делает инференс на 10 эпизодов с записью видео.
 
-| exp_name |  () |  |   mean_reward |   SR |  |
-|---|---|---|---|---|---|
-| baseline |  |   |      |  |     |
-| num_envs_2048 | num_envs ( ) | 4096 -> 2048 |  baseline |  baseline   |           ;     ,     ,     |
-| box_target_strong |     | box_target 8.0 -> 40.0 |  baseline |   baseline |   ,      ,   SR (   ) |
-| qpos_strong |    | robot_target_qpos 0.3 -> 30.0 |  baseline |  ,   0 |    :     ,   ;   mean_reward  SR |
-| box_target_half () |    | box_target 8.0 -> 4.0 |  baseline |  baseline |      ,  SR ,   box_target   gripper_box (  )       ; mean_reward  -     |
+Success rate считал так: `python3 inference.py --checkpoint logs/<exp_name>/model_<итерация>.pt --episodes 10 --record video_<exp_name>.mp4`. Логи инференса лежат в папке `logs/`.
 
-## 
-   `train_<exp_name>.txt`  `inference_<exp_name>.txt`.
+## 1. Три группы параметров обучения
 
-| exp_name |    |   | mean_reward () | SR (10 .) |   |    |
-|---|---|---|---|---|---|---|
-| baseline |  |  (Colab) | | | | |
-| num_envs_2048 | `NUM_ENVS = 2048` |  (Colab) | | | | |
-| box_target_strong | `env_cfg.reward_config.scales.box_target = 40.0` |  (Colab) | | | | |
-| qpos_strong | `env_cfg.reward_config.scales.robot_target_qpos = 30.0` |  (Colab) | | | | |
-| box_target_half | `env_cfg.reward_config.scales.box_target = 4.0` |  (Colab) | | | | |
+| Группа | Что определяет | Примеры |
+|---|---|---|
+| Гиперпараметры алгоритма | как PPO обновляет веса политики | learning_rate (0.001), max_iters (1001), размер батча, число эпох, clip range |
+| Параметры среды | сколько опыта собирается за итерацию | num_envs (4096), длина эпизода |
+| Параметры задачи/награды | какой сигнал награды получает алгоритм | веса в reward_config.scales: gripper_box 4.0, box_target 8.0, no_floor_collision 0.25, robot_target_qpos 0.3 |
 
-##     
-  .
+## 2. Почему поведение задаётся конфигурацией, а не правилами
+
+В классическом пайплайне (sensing, localization, perception, planning, control) поведение прописано правилами в коде. В data-centric архитектуре правил нет: нейросеть получает наблюдение и выдаёт действие, а её поведение определяется весами. Веса получаются в процессе обучения, который зависит от конфигурации. Цепочка такая: конфигурация, обучение, веса, поведение. Поэтому написать в коде «подними куб» некуда, инженер подбирает конфигурацию так, чтобы после обучения рука сама поднимала куб, и при этом код обучения не меняется.
+
+## 3. Метод обучения
+
+В PandaPickCube используется reinforcement learning, алгоритм PPO из RSL-RL. Признаки в проекте:
+- обучение идёт через `OnPolicyRunner` из rsl_rl, конфиг берётся из `manipulation_params.rsl_rl_config("PandaPickCube")` (в логе `'class_name': 'PPO'`);
+- заранее собранного датасета демонстраций нет, вместо него 4096 параллельных сред, где политика сама пробует действия;
+- в конфиге среды есть `reward_config.scales`, а в логах обучения растёт `mean_reward`.
+
+## 4. Этап data pipeline
+
+Pipeline: сбор данных, формирование датасета, обучение модели, обновление поведения. В чистом RL сбор данных и обучение слиты в один цикл внутри `train.py`. Изменение конфигурации (например num_envs) и перезапуск `train.py` это настройка этапа **«Обучение модели»**. Результат видно на этапе «Обновление поведения системы», когда новые веса по-другому ведут себя на инференсе.
+
+## 5. Таблица поиска параметров
+
+| Параметр | Группа | Где находится | По умолчанию | Как изменить |
+|---|---|---|---|---|
+| num_envs | параметр среды | argparse в `train.py` | 4096 | флаг `--num_envs <значение>` |
+| learning_rate | гиперпараметр алгоритма | PPO-конфиг из mujoco_playground, `cfg_dict["algorithm"]["learning_rate"]` | 0.001 (schedule adaptive) | присвоить в `cfg_dict["algorithm"]["learning_rate"]` после сборки конфига |
+| max_iters | гиперпараметр алгоритма | argparse в `train.py` | 1001 | флаг `--max_iters <значение>` |
+| gripper_box | параметр задачи/награды | `reward_config.scales`, дефолт в `pick.py` mujoco_playground | 4.0 | `env_cfg.reward_config.scales.gripper_box = <значение>` до `registry.load(...)` |
+
+Проверял выводом в `train.py`:
+```python
+print(f"learning_rate:{cfg_dict['algorithm']['learning_rate']}")
+print(f"reward_config.scales:{env_cfg.reward_config.scales}")
+```
+
+## 6. Компоненты RL-цикла
+
+- num_envs → среда (сколько копий среды работает параллельно);
+- gripper_box → среда/задача (какой сигнал награды возвращает среда, алгоритм при этом тот же);
+- learning_rate → алгоритм обучения (размер шага обновления весов);
+- max_iters → алгоритм обучения (сколько раз PPO обновит политику).
+
+На политику влияет архитектура сети (`ACTOR_HIDDEN_DIMS`, `CRITIC_HIDDEN_DIMS` в `config.py`).
+
+## 7. Передача num_envs и max_iters
+
+```bash
+python3 train.py --num_envs 2048 --max_iters 500
+```
+
+## 8. Переопределение веса награды
+
+```python
+env_cfg = registry.get_default_config("PandaPickCube")
+env_cfg.reward_config.scales.gripper_box = 8.0   # было 4.0
+env = registry.load("PandaPickCube", config=env_cfg)
+```
+Присваивание делается до `registry.load(...)`, иначе среда создастся со старым конфигом.
+
+## Гипотезы (записаны до запусков)
+
+| exp_name | Что меняю | Изменение | Ожидание |
+|---|---|---|---|
+| baseline | ничего | конфиг по умолчанию | точка отсчёта |
+| num_envs_2048 | параметр среды | num_envs 4096 -> 2048 | меньше опыта за итерацию, награда к концу ниже baseline, обучение шумнее |
+| max_iters_500 (добавил после падения num_envs_2048) | гиперпараметр алгоритма | max_iters 1001 -> 500 | обучение не успеет выйти на плато, награда и SR чуть ниже baseline |
+| box_target_strong | параметр награды | box_target 8.0 -> 40.0 | политика сильнее тянет куб к цели, mean_reward в абсолютных числах сильно выше, SR не хуже baseline |
+| qpos_strong | параметр награды | robot_target_qpos 0.3 -> 30.0 | награда за «стоять в начальной позе» перевесит задачу, рука будет меньше двигаться, SR упадёт |
+
+## Результаты
+
+| exp_name | Изменение | mean_reward в конце обучения | Средняя награда на инференсе | SR (10 эпизодов) |
+|---|---|---|---|---|
+| baseline | нет | 1377.6 | 1492.9 | 10/10 |
+| max_iters_500 | `--max_iters 500` | 1325.6 | 1433.3 | 8/10 |
+| num_envs_2048 | `--num_envs 2048` | 1213.7 на 583 итерации, дальше награда стала NaN и обучение упало | не оценивался | нет |
+| box_target_strong | `box_target = 40.0` | в процессе | | |
+| qpos_strong | `robot_target_qpos = 30.0` | в процессе | | |
+
+Эксперименты с весами награды не досчитались: в Colab закончился лимит GPU, допишу их, как только лимит обновится.
+
+## Выводы по запускам
+
+- Уменьшение max_iters вдвое дало немного меньшую награду (1325.6 против 1377.6) и 8 успешных эпизодов из 10 вместо 10. Гипотеза подтвердилась: к 500 итерации обучение ещё не вышло на плато.
+- С num_envs = 2048 обучение разошлось на 583 итерации (награда NaN). До падения награда была ниже baseline, как и ожидалось. Это показывает, что параметр среды влияет не только на объём опыта, но и на стабильность обучения.
+- Параметры меняли только через флаги и конфиг, код обучения не трогали, при этом поведение модели заметно менялось. Это и есть data-centric подход.
+
+## Прохождение модуля «Компоненты Physical AI»
+
+![Модуль пройден](module.png)
